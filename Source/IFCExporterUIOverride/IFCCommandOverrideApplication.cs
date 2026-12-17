@@ -21,8 +21,6 @@ using System.Collections.Generic;
 using System.Linq;
 using System.IO;
 using System.Reflection;
-using System.Security.AccessControl;
-using System.Security.Principal;
 
 using Autodesk.Revit.DB;
 using Autodesk.Revit.DB.Events;
@@ -831,34 +829,43 @@ namespace BIM.IFC.Export.UI
          if (string.IsNullOrEmpty(directoryPath))
             return false;
 
+         // Probe actual write access instead of inspecting NTFS ACLs, whose SIDs never match
+         // the local WindowsIdentity on network shares (NAS/SMB) and cause false rejections.
+         // Write access only (matching export) with best-effort cleanup, so a share that
+         // grants write but not delete is still reported as writable. A fixed probe name
+         // created with Create overwrites any file orphaned by an abnormal termination,
+         // so probes cannot accumulate across repeated exports.
          try
          {
-            DirectoryInfo dirInfo = new DirectoryInfo(directoryPath);
-            AuthorizationRuleCollection rules =
-                FileSystemAclExtensions.GetAccessControl(dirInfo).GetAccessRules(true, true, typeof(SecurityIdentifier));
-
-            WindowsIdentity identity = WindowsIdentity.GetCurrent();
-            bool isAllowed = false;
-
-            foreach (FileSystemAccessRule rule in rules)
+            string probeFilePath = Path.Combine(directoryPath, ".revit_ifc_write_probe");
+            using (new FileStream(probeFilePath, FileMode.Create, FileAccess.Write, FileShare.None))
             {
-               if (identity.Groups.Contains(rule.IdentityReference) ||
-                   identity.User.Value == rule.IdentityReference.ToString())
-               {
-                  if ((FileSystemRights.Write & rule.FileSystemRights) == FileSystemRights.Write)
-                  {
-                     if (rule.AccessControlType == AccessControlType.Deny)
-                        return false;
-
-                     if (rule.AccessControlType == AccessControlType.Allow)
-                        isAllowed = true;
-                  }
-               }
             }
 
-            return isAllowed;
+            try
+            {
+               File.Delete(probeFilePath);
+            }
+            catch
+            {
+               // Cleanup is best-effort: the export itself only needs write access, so a
+               // failure to remove the probe file must not mark the directory unwritable.
+            }
+
+            return true;
          }
-         catch { }
+         catch (UnauthorizedAccessException ex)
+         {
+            System.Diagnostics.Trace.TraceWarning("IFC warning: Directory write check failed for '" + directoryPath + "' - " + ex.Message);
+         }
+         catch (IOException ex)
+         {
+            System.Diagnostics.Trace.TraceWarning("IFC warning: Directory write check failed for '" + directoryPath + "' - " + ex.Message);
+         }
+         catch (System.Security.SecurityException ex)
+         {
+            System.Diagnostics.Trace.TraceWarning("IFC warning: Directory security check failed for '" + directoryPath + "' - " + ex.Message);
+         }
 
          return false;
       }

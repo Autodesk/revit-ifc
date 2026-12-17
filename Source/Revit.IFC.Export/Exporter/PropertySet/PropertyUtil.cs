@@ -5328,14 +5328,14 @@ namespace Revit.IFC.Export.Exporter.PropertySet
          double value = 0.0;
          if (values.ElementAt(0) != null && valueType == PropertyValueType.SingleValue && string.IsNullOrEmpty(unitTypeKey))
          {
-            bool isLengthProeprty = (propertyType == PropertyType.Length);
+            bool isLengthProperty = (propertyType == PropertyType.Length);
             value = values.ElementAt(0).Value;
 
-            double? adjustedValue = (isLengthProeprty) ? CanCacheDouble(UnitUtil.UnscaleLength(value)) : CanCacheDouble(value);
+            double? adjustedValue = isLengthProperty ? CanCacheDouble(UnitUtil.UnscaleLength(value)) : CanCacheDouble(value);
             canCache = adjustedValue.HasValue;
             if (canCache)
             {
-               value = (isLengthProeprty) ? UnitUtil.UnscaleLength(adjustedValue.GetValueOrDefault()) : adjustedValue.GetValueOrDefault();
+               value = isLengthProperty ? UnitUtil.ScaleLength(adjustedValue.GetValueOrDefault()) : adjustedValue.GetValueOrDefault();
                values[0] = value;
             }
          }

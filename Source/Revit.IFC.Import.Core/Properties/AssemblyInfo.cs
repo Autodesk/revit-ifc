@@ -13,8 +13,8 @@ using System.Runtime.InteropServices;
 [assembly: AssemblyDescription("Revit.IFC.Import.Core")]
 [assembly: AssemblyCompany("Autodesk")]
 [assembly: AssemblyCopyright("@2012-2025 Autodesk, Inc. All rights reserved.")]
-[assembly: AssemblyVersion("26.4.1.0")]
-[assembly: AssemblyFileVersion("26.4.1.0")]
+[assembly: AssemblyVersion("26.5.20.12")]
+[assembly: AssemblyFileVersion("26.5.20.12")]
 
 // Version information can now be found in Source\Foundation\RevitENU\Version.cs
 //

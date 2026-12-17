@@ -2621,12 +2621,14 @@ namespace Revit.IFC.Export.Exporter
             {
                descriptions.Add("IFC2X_PLATFORM");
             }
-            else if (ExporterCacheManager.ExportOptionsCache.ExportAs4ReferenceView)
+            else if (ExporterCacheManager.ExportOptionsCache.ExportAsReferenceView)
             {
                if (ExporterCacheManager.ExportOptionsCache.FileVersion == IFCVersion.IFCSG)
                   descriptions.Add("ViewDefinition [ReferenceView_V1.2, IFC-SG]");
-               else
+               else if (ExporterCacheManager.ExportOptionsCache.ExportAsOlderThanIFC4x3)
                   descriptions.Add("ViewDefinition [ReferenceView_V1.2]");
+               else
+                  descriptions.Add("ViewDefinition [ReferenceView]");
             }
             else if (ExporterCacheManager.ExportOptionsCache.ExportAs4DesignTransferView)
             {
