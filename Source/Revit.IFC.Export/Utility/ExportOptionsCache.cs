@@ -830,6 +830,17 @@ namespace Revit.IFC.Export.Utility
       }      
 
       /// <summary>
+      /// Identifies if the MVD used is the Reference View, for IFC 4 onwards.
+      /// </summary>
+      public bool ExportAsReferenceView
+      {
+         get
+         {
+            return OptionsUtil.ExportAs4ReferenceView(FileVersion) || OptionsUtil.ExportAs4x3ReferenceView(FileVersion);
+         }
+      }
+
+      /// <summary>
       /// Identifies if the schema and MVD used is the IFC 2x3 COBie 2.4 Design Deliverable.
       /// </summary>
       public bool ExportAs2x3COBIE24DesignDeliverable

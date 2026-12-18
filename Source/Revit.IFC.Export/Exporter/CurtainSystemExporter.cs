@@ -25,6 +25,7 @@ using Revit.IFC.Export.Utility;
 using Revit.IFC.Export.Toolkit;
 using Revit.IFC.Common.Utility;
 using Revit.IFC.Common.Enums;
+using System.Linq;
 
 namespace Revit.IFC.Export.Exporter
 {
@@ -118,62 +119,63 @@ namespace Revit.IFC.Export.Exporter
       public static void ExportCurtainObjectAsOneEntity(IFCAnyHandle parentHnd,
          ICollection<ElementId> allSubElements, Element wallElement, ExporterIFC exporterIFC)
       {
-         IFCAnyHandle prodDefRep = null;
          Document document = wallElement.Document;
          double eps = UnitUtil.ScaleLength(document.Application.VertexTolerance);
 
          IFCFile file = exporterIFC.GetFile();
          IFCAnyHandle contextOfItems = ExporterCacheManager.Get3DContextHandle(IFCRepresentationIdentifier.Body);
-         
-         IFCGeometryInfo info = IFCGeometryInfo.CreateFaceGeometryInfo(eps);
 
-         ISet<IFCAnyHandle> bodyItems = new HashSet<IFCAnyHandle>();
+         HashSet<IFCAnyHandle> bodyItems = [];
 
          // Want to make sure we don't accidentally add a mullion or curtain line more than once.
-         HashSet<ElementId> alreadyVisited = new HashSet<ElementId>();
-         bool useFallbackBREP = true;
+         HashSet<ElementId> alreadyVisited = [];
          Options geomOptions = GeometryUtil.GetIFCExportGeometryOptions();
+
+         bool exportAsTessellation = ExporterCacheManager.ExportOptionsCache.ExportAs4ReferenceView || ExporterCacheManager.ExportOptionsCache.ExportAs4General;
+         bool exportAsAdvancedBRep = ExporterCacheManager.ExportOptionsCache.ExportAs4DesignTransferView;
 
          foreach (ElementId subElemId in allSubElements)
          {
             Element subElem = wallElement.Document.GetElement(subElemId);
-            GeometryElement geomElem = subElem.get_Geometry(geomOptions);
+            GeometryElement geomElem = subElem?.get_Geometry(geomOptions);
             if (geomElem == null || alreadyVisited.Contains(subElemId))
             {
                continue;
             }
             alreadyVisited.Add(subElemId);
 
-
             // Export tessellated geometry when IFC4 Reference View is selected
-            if (ExporterCacheManager.ExportOptionsCache.ExportAs4ReferenceView || ExporterCacheManager.ExportOptionsCache.ExportAs4General)
+            if (exportAsTessellation)
             {
-               BodyExporterOptions bodyExporterOptions = new BodyExporterOptions(false, ExportOptionsCache.ExportTessellationLevel.ExtraLow);
+               BodyExporterOptions bodyExporterOptions = new(false, ExportOptionsCache.ExportTessellationLevel.ExtraLow);
                IList<IFCAnyHandle> triFaceSet = BodyExporter.ExportBodyAsTessellatedFaceSet(exporterIFC, subElem, bodyExporterOptions, geomElem);
-               if (triFaceSet != null && triFaceSet.Count > 0)
+               if ((triFaceSet?.Count ?? 0) > 0)
                {
-                  foreach (IFCAnyHandle triFaceSetItem in triFaceSet)
-                  {
-                     bodyItems.Add(triFaceSetItem);
-                  }
-                  useFallbackBREP = false;    // no need to do Brep since it is successful
+                  bodyItems.UnionWith(triFaceSet);
                }
+
+               // BRep is not allowed for Reference View.
+               continue;
             }
-            // Export AdvancedFace before use fallback BREP
-            else if (ExporterCacheManager.ExportOptionsCache.ExportAs4DesignTransferView)
+
+            // Try to export AdvancedFace before use fallback BRep
+            if (exportAsAdvancedBRep)
             {
                IFCAnyHandle advancedBRep = BodyExporter.ExportBodyAsAdvancedBrep(exporterIFC, subElem, geomElem);
                if (bodyItems.AddIfNotNull(advancedBRep))
-               {
-                  useFallbackBREP = false;    // no need to do Brep since it is successful
-               }
+                  continue;
             }
 
-            if (useFallbackBREP)
+            IFCGeometryInfo info = IFCGeometryInfo.CreateFaceGeometryInfo(eps);
+            ExporterIFCUtils.CollectGeometryInfo(exporterIFC, info, geomElem, XYZ.Zero, false);
+
+            IList<ICollection<IFCAnyHandle>> faceSetList = info.GetFaces();
+            foreach (ICollection<IFCAnyHandle> faces in faceSetList)
             {
-               ExporterIFCUtils.CollectGeometryInfo(exporterIFC, info, geomElem, XYZ.Zero, false);
-               HashSet<IFCAnyHandle> faces = new HashSet<IFCAnyHandle>(info.GetSurfaces());
-               IFCAnyHandle outer = IFCInstanceExporter.CreateClosedShell(file, faces);
+               if (faces.Count == 0)
+                  continue;
+
+               IFCAnyHandle outer = IFCInstanceExporter.CreateClosedShell(file, faces.ToHashSet());
 
                if (!IFCAnyHandleUtil.IsNullOrHasNoValue(outer))
                {
@@ -192,12 +194,13 @@ namespace Revit.IFC.Export.Exporter
          IFCAnyHandle shapeRep;
 
          // Use tessellated geometry in Reference View
-         if ((ExporterCacheManager.ExportOptionsCache.ExportAs4ReferenceView || ExporterCacheManager.ExportOptionsCache.ExportAs4General) && !useFallbackBREP)
+         if (exportAsTessellation)
          {
             shapeRep = RepresentationUtil.CreateTessellatedRep(exporterIFC, wallElement, catId, contextOfItems, bodyItems, null);
          }
-         else if (ExporterCacheManager.ExportOptionsCache.ExportAs4DesignTransferView && !useFallbackBREP)
+         else if (exportAsAdvancedBRep)
          {
+            // Even if everything fell back to a faceted brep, this is an OK label to use.
             shapeRep = RepresentationUtil.CreateAdvancedBRepRep(exporterIFC, wallElement, catId, contextOfItems, bodyItems, null);
          }
          else
@@ -210,15 +213,12 @@ namespace Revit.IFC.Export.Exporter
             return;
          }
 
-         IList<IFCAnyHandle> shapeReps = new List<IFCAnyHandle>() { shapeRep };
+         List<IFCAnyHandle> shapeReps = [ shapeRep ];
 
-         IFCAnyHandle boundingBoxRep = BoundingBoxExporter.ExportBoundingBox(exporterIFC, wallElement.get_Geometry(geomOptions), Transform.Identity);
-         if (boundingBoxRep != null)
-         {
-            shapeReps.Add(boundingBoxRep);
-         }
+         shapeReps.AddIfNotNull(BoundingBoxExporter.ExportBoundingBox(exporterIFC, wallElement.get_Geometry(geomOptions),
+            Transform.Identity));
 
-         prodDefRep = IFCInstanceExporter.CreateProductDefinitionShape(file, null, null, shapeReps);
+         IFCAnyHandle prodDefRep = IFCInstanceExporter.CreateProductDefinitionShape(file, null, null, shapeReps);
          IFCAnyHandleUtil.SetAttribute(parentHnd, "Representation", prodDefRep);
       }
 

@@ -277,7 +277,8 @@ namespace Revit.IFC.Export.Exporter
                   // Try to export the Floor slab as a container.  If that succeeds, we are done.
                   // If we do export the floor as a container, it will take care of the local placement and transform there, so we need to leave
                   // this out of the IFCTransformSetter and PlacementSetter scopes below, or else we'll get double transforms.
-                  IFCAnyHandle floorHnd = RoofExporter.ExportRoofOrFloorAsContainer(exporterIFC, floorElement, geometryElement, productWrapper);
+                  IFCAnyHandle floorHnd = RoofExporter.ExportRoofOrFloorAsContainer(exporterIFC, floorElement, geometryElement, 
+                     productWrapper, exportType);
                   if (!IFCAnyHandleUtil.IsNullOrHasNoValue(floorHnd))
                   {
                      tr.Commit();
@@ -500,7 +501,7 @@ namespace Revit.IFC.Export.Exporter
                      switch (exportType.ExportInstance)
                      {
                         case IFCEntityType.IfcCovering:
-                           exportType.PredefinedType = IFCValidateEntry.GetValidIFCType<IFCCoveringType>(floorElement, ifcEnumType, "FLOORING");
+                           exportType.PredefinedType ??= IFCValidateEntry.GetValidIFCType<IFCCoveringType>(floorElement, ifcEnumType, "FLOORING");
                            break;
                         case IFCEntityType.IfcSlab:
                            {
@@ -521,7 +522,7 @@ namespace Revit.IFC.Export.Exporter
                                  }
                               }
 
-                              exportType.PredefinedType = IFCValidateEntry.GetValidIFCType<IFCSlabType>(floorElement, ifcEnumType, isBaseSlab ? "BASESLAB" : "FLOOR");
+                              exportType.PredefinedType ??= IFCValidateEntry.GetValidIFCType<IFCSlabType>(floorElement, ifcEnumType, isBaseSlab ? "BASESLAB" : "FLOOR");
                            }
                            break;
                      }
