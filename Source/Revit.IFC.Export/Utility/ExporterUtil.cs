@@ -59,26 +59,6 @@ namespace Revit.IFC.Export.Utility
             return null;
          }
       }
-
-      /// <summary>
-      /// A function to determine if configuration settings suggest exporting the element as parts.
-      /// </summary>
-      /// <param name="layerCount">The number of layers</param>
-      /// <returns>False if we shouldn't export parts, true if further checks don't restrict it.</returns>
-      public static bool ShouldExportPartsForRV(int layerCount)
-      {
-         if (ExporterCacheManager.ExportOptionsCache.ExportParts)
-            return true;
-
-         if (layerCount < 2)
-            return false;
-
-         if (ExporterCacheManager.ExportOptionsCache.ExchangeRequirement != KnownERNames.Structural)
-            return false;
-
-         return ExporterCacheManager.ExportOptionsCache.ExportAs4ReferenceView ||
-            ExporterCacheManager.ExportOptionsCache.ExportAs4x3ReferenceView;
-      }
       private static void Union<T>(ref IList<T> lList, IList<T> rList)
       {
          if (rList == null || rList.Count() == 0)
@@ -1371,14 +1351,7 @@ namespace Revit.IFC.Export.Utility
                   userdefinedPdefType = true;
             }
 
-            bool appropriateObjectType = false;
-            if (!string.IsNullOrEmpty(currDesc.ObjectType)
-               && currDesc.ObjectType.Equals(objectType, StringComparison.InvariantCultureIgnoreCase)
-               && !(currDesc.ObjectType.StartsWith("IFC", StringComparison.InvariantCultureIgnoreCase)
-                  || currDesc.ObjectType.StartsWith("Pset", StringComparison.InvariantCultureIgnoreCase)))
-            {
-               appropriateObjectType = true;
-            }
+            bool appropriateObjectType = currDesc.IsValidObjectType(objectType);
 
             if (string.IsNullOrEmpty(currDesc.PredefinedType))
             {
@@ -1687,8 +1660,7 @@ namespace Revit.IFC.Export.Utility
 
             if (processInstance || (processType && isInstanceAndTypePSet))
             {
-               if (currDesc.IsAppropriateEntityType(instanceEntity) ||
-                  currDesc.IsAppropriateObjectType(instanceEntity))
+               if (currDesc.IsAppropriateEntityAndObjectType(instanceEntity, objectType))
                {
                   addToInstance = true;
                   addToType = isInstanceAndTypePSet;
@@ -1698,8 +1670,7 @@ namespace Revit.IFC.Export.Utility
             // ObjectType if the Applicable type is missing
             if (processType || (processInstance && isInstanceAndTypePSet))
             {
-               if (currDesc.IsAppropriateEntityType(typeEntity) ||
-                  currDesc.IsAppropriateObjectType(typeEntity))
+               if (currDesc.IsAppropriateEntityAndObjectType(typeEntity, objectType))
                {
                   addToInstance = isInstanceAndTypePSet;
                   addToType = true;
@@ -3172,6 +3143,26 @@ namespace Revit.IFC.Export.Utility
          }
 
          return exportPartAs;
+      }
+
+      /// <summary>
+      /// A function to determine if configuration settings suggest exporting the element as parts.
+      /// </summary>
+      /// <param name="layerCount">The number of layers</param>
+      /// <returns>False if we shouldn't export parts, true if further checks don't restrict it.</returns>
+      public static bool ShouldExportPartsForRV(int layerCount)
+      {
+         if (ExporterCacheManager.ExportOptionsCache.ExportParts)
+            return true;
+
+         if (layerCount < 2)
+            return false;
+
+         if (ExporterCacheManager.ExportOptionsCache.ExchangeRequirement != KnownERNames.Structural)
+            return false;
+
+         return ExporterCacheManager.ExportOptionsCache.ExportAs4ReferenceView ||
+            ExporterCacheManager.ExportOptionsCache.ExportAs4x3ReferenceView;
       }
 
       /// <summary>

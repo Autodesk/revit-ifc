@@ -167,7 +167,7 @@ namespace Revit.IFC.Export.Exporter
          if (part.LevelId == ElementId.InvalidElementId)
          {
             // If part's level is not associated, try to get the host's level with the same category.
-            Element hostElement = FindRootParent(part, part.OriginalCategoryId);
+            Element hostElement = FindRootParent(part);
             if (hostElement == null)
                return;
 
@@ -208,7 +208,7 @@ namespace Revit.IFC.Export.Exporter
          ElementId overrideLevelId = null;
 
          // Find the host element of the part.
-         hostElement = FindRootParent(part, part.OriginalCategoryId);
+         hostElement = FindRootParent(part);
 
          // If part's level is not associated, try to get the host's level with the same category.
          if (part.LevelId != null && part.LevelId != ElementId.InvalidElementId)
@@ -378,7 +378,7 @@ namespace Revit.IFC.Export.Exporter
                   //   the placement for the part needs to be inversed
                   if (hostElement is FamilyInstance)
                   {
-                     partPlacementSetter = PlacementSetter.Create(exporterIFC, partElement, hostTrf.Inverse, Transform.Identity, partExportLevelId, null);
+                     partPlacementSetter = PlacementSetter.Create(exporterIFC, hostTrf.Inverse);
                   }
                   partPlacement = ExporterUtil.CreateLocalPlacement(file, originalPlacement, null);
                }
@@ -1287,10 +1287,15 @@ namespace Revit.IFC.Export.Exporter
       /// Find the root element for a part with its original category. 
       /// </summary>
       /// <param name="part">The part element.</param>
-      /// <param name="originalCategoryId">The category id to find the root element.</param>
       /// <returns>The root element that makes the part; returns null if fail to find the root parent.</returns>
-      private static Element FindRootParent(Part part, ElementId originalCategoryId)
+      public static Element FindRootParent(Part part)
       {
+         if (part == null)
+         {
+            return null;
+         }
+
+         ElementId originalCategoryId = part.OriginalCategoryId;
          Element hostElement = null;
 
          foreach (LinkElementId linkElementId in part.GetSourceElementIds())
@@ -1320,7 +1325,7 @@ namespace Revit.IFC.Export.Exporter
             if (parentElement is Part)
             {
                Part parentPart = parentElement as Part;
-               hostElement = FindRootParent(parentPart, originalCategoryId);
+               hostElement = FindRootParent(parentPart);
                if (hostElement != null)
                   return hostElement;
             }

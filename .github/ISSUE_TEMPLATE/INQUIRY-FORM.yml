@@ -22,6 +22,12 @@ body:
       label: Revit Version
       description: What version of Revit are you using?
       options:
+        - 2025.5.x
+        - 2025.4.x
+        - 2025.3.x
+        - 2025.2.x
+        - 2025.1.x
+        - 2025.0.x
         - 2024.0.x
         - 2023.1.x
         - 2023.0.x
@@ -36,6 +42,12 @@ body:
       label: IFC for Revit Addon Version
       description: What version of the IFC for Revit addon are you using?
       options:
+        - 25.5.20.13
+        - 25.4.40
+        - 25.4.4
+        - 25.4.3
+        - 25.4.0
+        - 25.2.0
         - 24.x.x
         - 24.1.0
         - 23.2.5

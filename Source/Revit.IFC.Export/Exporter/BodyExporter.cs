@@ -61,8 +61,7 @@ namespace Revit.IFC.Export.Exporter
          ElementId materialId = overrideMaterialId != ElementId.InvalidElementId ? overrideMaterialId :
              GetBestMaterialIdFromGeometryOrParameter(geometryObject, element);
 
-         if (materialId != ElementId.InvalidElementId)
-            exporterIFC.SetMaterialIdForCurrentExportState(materialId);
+         exporterIFC.SetMaterialIdForCurrentExportState(materialId);
 
          return materialId;
       }
@@ -194,6 +193,32 @@ namespace Revit.IFC.Export.Exporter
 
          Solid solid = geometryObject as Solid;
 
+         // If there is only one material, we won't bother doing area calculations.
+         Dictionary<ElementId, List<Face>> materialToFaceMap = new();
+         foreach (Face face in solid.Faces)
+         {
+            if (face == null)
+               continue;
+
+            ElementId currentMaterialId = face.MaterialElementId;
+            if (currentMaterialId == ElementId.InvalidElementId)
+               continue;
+
+            if (materialToFaceMap.TryGetValue(currentMaterialId, out List<Face> faceList))
+            {
+               faceList.Add(face);
+            }
+            else
+            {
+               materialToFaceMap[currentMaterialId] = new() { face };
+            }
+         }
+          
+         if (materialToFaceMap.Count == 1)
+         {
+            return materialToFaceMap.First().Key;
+         }
+
          // We need to figure out the most common material id for the internal faces.
          // Other faces will override this.
 
@@ -207,35 +232,27 @@ namespace Revit.IFC.Export.Exporter
          ElementId mostPopularId = ElementId.InvalidElementId;
          double mostPopularTotalArea = 0.0;
 
-         foreach (Face face in solid.Faces)
+         foreach (KeyValuePair<ElementId, List<Face>> materialFaces in materialToFaceMap)
          {
-            if (face == null)
-               continue;
-
-            ElementId currentMaterialId = face.MaterialElementId;
-            if (currentMaterialId == ElementId.InvalidElementId)
-               continue;
-
+            ElementId currentMaterialId = materialFaces.Key;
+            
             double currentTotalArea = 0.0;
-            try
+            foreach (Face face in materialFaces.Value)
             {
-               currentTotalArea = face.Area;
-            }
-            catch
-            {
-               continue;
-            }
-
-            if (countMap.ContainsKey(currentMaterialId))
-            {
-               countMap[currentMaterialId] += currentTotalArea;
-               currentTotalArea = countMap[currentMaterialId];
-            }
-            else
-            {
-               countMap[currentMaterialId] = currentTotalArea;
+               // We will try to get the area of the face, but it may not be available.
+               // If it is not available, we will skip this face.
+               try
+               {
+                  currentTotalArea += face.Area;
+               }
+               catch
+               {
+                  continue;
+               }
             }
 
+            countMap[currentMaterialId] = currentTotalArea;
+            
             // We add a small tolerance for stability, in cases where there
             // are two areas that are almost equal.  In this case, we use the smaller ElementId.
             if (MathUtil.IsAlmostEqual(currentTotalArea, mostPopularTotalArea))
@@ -794,7 +811,7 @@ namespace Revit.IFC.Export.Exporter
       // This is a simplified routine for solids that are composed of planar faces with
       // polygonal edges.  This allows us to use the edges as the boundaries of the faces.
       private static bool ExportPlanarBodyIfPossible(ExporterIFC exporterIFC, Solid solid,
-          IList<FaceSetInfo> currentFaceHashSetList, Transform lcs)
+          IList<FaceSetInfo> currentFaceHashSetList, Transform lcs, bool allowOpen)
       {
          IFCFile file = exporterIFC.GetFile();
 
@@ -850,86 +867,96 @@ namespace Revit.IFC.Export.Exporter
             polyloops.Add(planarFace, edgeArrayVertices);
          }
 
-         HashSet<IFCAnyHandle> currentFaceSet = new HashSet<IFCAnyHandle>();
-         IDictionary<XYZ, IFCAnyHandle> vertexCache = new SortedDictionary<XYZ, IFCAnyHandle>(ifcXYZFuzzyComparer);
-         foreach (KeyValuePair<PlanarFace, IList<IList<XYZ>>> polyloop in polyloops)
+         using (IFCTransaction transaction = new IFCTransaction(file))
          {
-            IList<IList<int>> planarFaceIndices = new List<IList<int>>();
-
-            HashSet<IFCAnyHandle> faceBounds = new HashSet<IFCAnyHandle>();
-            IList<IList<IFCAnyHandle>> edgeArrayVertices = new List<IList<IFCAnyHandle>>();
-            XYZ faceNormal = polyloop.Key.FaceNormal;
-            int outerEdgeArrayIndex = 0;
-            int edgeArraySize = polyloop.Value.Count;
-            double? maxArea = null; // Only used/set if edgeArraySize > 1.
-
-            foreach (IList<XYZ> edgeLoop in polyloop.Value)
+            HashSet<IFCAnyHandle> currentFaceSet = new HashSet<IFCAnyHandle>();
+            IDictionary<XYZ, IFCAnyHandle> vertexCache = new SortedDictionary<XYZ, IFCAnyHandle>(ifcXYZFuzzyComparer);
+            foreach (KeyValuePair<PlanarFace, IList<IList<XYZ>>> polyloop in polyloops)
             {
-               IList<int> edgeLoopIndices = new List<int>();
+               IList<IList<int>> planarFaceIndices = new List<IList<int>>();
 
-               IList<IFCAnyHandle> vertices = new List<IFCAnyHandle>();
-               IList<XYZ> vertexXYZs = new List<XYZ>();
+               HashSet<IFCAnyHandle> faceBounds = new HashSet<IFCAnyHandle>();
+               IList<IList<IFCAnyHandle>> edgeArrayVertices = new List<IList<IFCAnyHandle>>();
+               XYZ faceNormal = polyloop.Key.FaceNormal;
+               int outerEdgeArrayIndex = 0;
+               int edgeArraySize = polyloop.Value.Count;
+               double? maxArea = null; // Only used/set if edgeArraySize > 1.
 
-               foreach (XYZ vertex in edgeLoop)
+               foreach (IList<XYZ> edgeLoop in polyloop.Value)
                {
-                  if (!vertexCache.TryGetValue(vertex, out IFCAnyHandle pointHandle))
+                  IList<int> edgeLoopIndices = new List<int>();
+
+                  IList<IFCAnyHandle> vertices = new List<IFCAnyHandle>();
+                  IList<XYZ> vertexXYZs = new List<XYZ>();
+
+                  foreach (XYZ vertex in edgeLoop)
                   {
-                     XYZ scaledPoint = TransformAndScalePoint(exporterIFC, vertex, lcs);
-                     pointHandle = ExporterUtil.CreateCartesianPoint(file, scaledPoint);
-                     vertexCache[vertex] = pointHandle;
+                     if (!vertexCache.TryGetValue(vertex, out IFCAnyHandle pointHandle))
+                     {
+                        XYZ scaledPoint = TransformAndScalePoint(exporterIFC, vertex, lcs);
+                        pointHandle = ExporterUtil.CreateCartesianPoint(file, scaledPoint);
+                        vertexCache[vertex] = pointHandle;
+                     }
+
+                     vertices.Add(pointHandle);
+                     edgeLoopIndices.Add(pointHandle.Id);
+                     vertexXYZs.Add(vertex);
                   }
 
-                  vertices.Add(pointHandle);
-                  edgeLoopIndices.Add(pointHandle.Id);
-                  vertexXYZs.Add(vertex);
-               }
-
-               if (edgeArraySize > 1)
-               {
-                  double currArea = Math.Abs(GeometryUtil.ComputePolygonalLoopArea(vertexXYZs, faceNormal, vertexXYZs[0]));
-                  if (currArea > (maxArea ?? 0.0))
+                  if (edgeArraySize > 1)
                   {
-                     outerEdgeArrayIndex = edgeArrayVertices.Count;
-                     maxArea = currArea;
+                     double currArea = Math.Abs(GeometryUtil.ComputePolygonalLoopArea(vertexXYZs, faceNormal, vertexXYZs[0]));
+                     if (currArea > (maxArea ?? 0.0))
+                     {
+                        outerEdgeArrayIndex = edgeArrayVertices.Count;
+                        maxArea = currArea;
+                     }
                   }
+
+                  edgeArrayVertices.Add(vertices);
+                  planarFaceIndices.Add(edgeLoopIndices);
                }
 
-               edgeArrayVertices.Add(vertices);
-               planarFaceIndices.Add(edgeLoopIndices);
-            }
-
-            for (int ii = 0; ii < edgeArraySize; ii++)
-            {
-               if (edgeArrayVertices[ii].Count < 3)
+               for (int ii = 0; ii < edgeArraySize; ii++)
                {
-                  // TODO: when we implement logging, log an error here - an invalid edge loop.
-                  continue;
+                  if (edgeArrayVertices[ii].Count < 3)
+                  {
+                     // TODO: when we implement logging, log an error here - an invalid edge loop.
+                     continue;
+                  }
+
+                  IFCAnyHandle faceLoop = IFCInstanceExporter.CreatePolyLoop(file, edgeArrayVertices[ii]);
+                  IFCAnyHandle faceBound = (ii == outerEdgeArrayIndex) ?
+                      IFCInstanceExporter.CreateFaceOuterBound(file, faceLoop, true) :
+                      IFCInstanceExporter.CreateFaceBound(file, faceLoop, true);
+
+                  faceBounds.Add(faceBound);
                }
 
-               IFCAnyHandle faceLoop = IFCInstanceExporter.CreatePolyLoop(file, edgeArrayVertices[ii]);
-               IFCAnyHandle faceBound = (ii == outerEdgeArrayIndex) ?
-                   IFCInstanceExporter.CreateFaceOuterBound(file, faceLoop, true) :
-                   IFCInstanceExporter.CreateFaceBound(file, faceLoop, true);
+               if (faceBounds.Count > 0)
+               {
+                  IFCAnyHandle currFace = IFCInstanceExporter.CreateFace(file, faceBounds);
+                  currentFaceSet.Add(currFace);
+               }
 
-               faceBounds.Add(faceBound);
+               faceSetIndices.Add(planarFaceIndices);
             }
 
-            if (faceBounds.Count > 0)
+            if (currentFaceSet.Count > 0)
             {
-               IFCAnyHandle currFace = IFCInstanceExporter.CreateFace(file, faceBounds);
-               currentFaceSet.Add(currFace);
+               bool canCreateClosedShell = CanCreateClosedShell(faceSetIndices);
+               if (!canCreateClosedShell && !allowOpen)
+               {
+                  transaction.RollBack();
+                  return false;
+               }
+
+               currentFaceHashSetList.Add(new FaceSetInfo(currentFaceSet, canCreateClosedShell));
             }
 
-            faceSetIndices.Add(planarFaceIndices);
+            transaction.Commit();
+            return true;
          }
-
-         if (currentFaceSet.Count > 0)
-         {
-            bool canCreateClosedShell = CanCreateClosedShell(faceSetIndices);
-            currentFaceHashSetList.Add(new FaceSetInfo(currentFaceSet, canCreateClosedShell));
-         }
-
-         return true;
       }
 
       // This class allows us to merge points that are equal within a small tolerance.
@@ -2317,7 +2344,22 @@ namespace Revit.IFC.Export.Exporter
             IList<int> colourIndex = Enumerable.Repeat(1, numFaces).ToList();
             IFCInstanceExporter.CreateIndexedColourMap(file, polygonalFaceSet, opacity, ifcColourRgbList, colourIndex);
          }
+
          CreateSurfaceStyleForRepItem(exporterIFC, document, options.CreatingVoid, polygonalFaceSet, matId);
+      }
+
+      private static bool IsViewSpecificExport()
+      {
+         var exportOptions = ExporterCacheManager.ExportOptionsCache;
+         if (exportOptions == null)
+            return false;
+
+         // View-specific geometry generation.
+         if (exportOptions.UseActiveViewGeometry && exportOptions.ActiveView != null)
+            return true;
+
+         // View-specific element selection/visibility filtering (e.g. "Visible elements of view").
+         return exportOptions.FilterViewForExport != null;
       }
 
       /// <summary>
@@ -2329,16 +2371,23 @@ namespace Revit.IFC.Export.Exporter
       /// <param name="geomObject">the geometry object of the element</param>
       /// <returns>a handle to the created IFCPolygonalFaceSet</returns>
       public static IList<IFCAnyHandle> ExportBodyAsPolygonalFaceSet(ExporterIFC exporterIFC, Element element, BodyExporterOptions options,
-         GeometryObject geomObject, Transform trfToUse = null)
+         GeometryObject geomObject, Transform trfToUse = null, ElementId overrideMaterialId = null)
       {
          IFCFile file = exporterIFC.GetFile();
          
          Document document = element.Document;
          List<IFCAnyHandle> polygonalFaceSetList = new List<IFCAnyHandle>();
+         ElementId viewStateMaterialId = ElementId.InvalidElementId;
+         if (IsViewSpecificExport())
+            viewStateMaterialId = exporterIFC.GetMaterialIdForCurrentExportState();
+         ElementId preferredMaterialId =
+            (viewStateMaterialId != ElementId.InvalidElementId) ? viewStateMaterialId : overrideMaterialId;
 
          // If the geomObject is GeometryELement or GeometryInstance, we need to collect their primitive Solid and Mesh first
          IList<GeometryObject> geomObjectPrimitives = GetGeometriesFromGeometryElement(
             exporterIFC, document, geomObject, false, out bool allNotToBeExported);
+         if ((geomObjectPrimitives?.Count ?? 0) == 0)
+            return null;
 
          // At this point all collected geometry will only contains Solid and/or Mesh
          foreach (GeometryObject geom in geomObjectPrimitives)
@@ -2350,6 +2399,7 @@ namespace Revit.IFC.Export.Exporter
                IList<(TriangleMergeUtil, bool)> triangleComponents = 
                   new List<(TriangleMergeUtil, bool)>();
                IEnumerable<PlanarFace> planarFaceData = null;
+               TriangulatedSolidOrShell solidFacetation = null;
 
                if (geom is Solid)
                {
@@ -2358,7 +2408,7 @@ namespace Revit.IFC.Export.Exporter
                   planarFaceData = GetDataForExportPlanarSolidAsPolygonalFaceSet(solid);
                   if (planarFaceData == null)
                   {
-                     TriangulatedSolidOrShell solidFacetation = GetOptimalTessellation(solid, options);
+                     solidFacetation = GetOptimalTessellation(solid, options);
 
                      for (int ii = 0; ii < solidFacetation.ShellComponentCount; ++ii)
                      {
@@ -2379,7 +2429,7 @@ namespace Revit.IFC.Export.Exporter
                }
 
                IFCAnyHandle ifcColourRgbList = GetBestColourAndOpacity(file, element, geom,
-                  out double opacity, out ElementId matId);
+                  out double opacity, out ElementId matId, preferredMaterialId);
 
                if (planarFaceData != null)
                {
@@ -2413,6 +2463,11 @@ namespace Revit.IFC.Export.Exporter
                         ifcColourRgbList, opacity, matId, ifcFaces.Count);
                   }
                }
+
+               // The shell components in triangleComponents are owned by solidFacetation.
+               // Keep it alive until they are no longer used, otherwise the garbage collector
+               // may finalize it while its components are still being read.
+               GC.KeepAlive(solidFacetation);
 
                polygonalFaceSetList.AddRange(polygonalFaceSets);
             }
@@ -2632,6 +2687,9 @@ namespace Revit.IFC.Export.Exporter
                // IFC uses index that starts with 1 instead of 0 (following similar standard in X3D)
                coordIdx.Add(new List<int>(3) { triangle.VertexIndex0 + 1, triangle.VertexIndex1 + 1, triangle.VertexIndex2 + 1 });
             }
+
+            // component is owned by solidFacetation; keep it alive until component is no longer used.
+            GC.KeepAlive(solidFacetation);
          }
          catch
          {
@@ -2666,10 +2724,15 @@ namespace Revit.IFC.Export.Exporter
       /// <param name="geomObject">geometry objects</param>
       /// <returns>returns a handle</returns>
       public static IList<IFCAnyHandle> ExportBodyAsTriangulatedFaceSet(ExporterIFC exporterIFC,
-         Element element, BodyExporterOptions options, GeometryObject geomObject, Transform lcs = null)
+         Element element, BodyExporterOptions options, GeometryObject geomObject, Transform lcs = null, ElementId overrideMaterialId = null)
       {
          IFCFile file = exporterIFC.GetFile();
          Document document = element.Document;
+         ElementId viewStateMaterialId = ElementId.InvalidElementId;
+         if (IsViewSpecificExport())
+            viewStateMaterialId = exporterIFC.GetMaterialIdForCurrentExportState();
+         ElementId preferredMaterialId =
+            (viewStateMaterialId != ElementId.InvalidElementId) ? viewStateMaterialId : overrideMaterialId;
 
          List<IFCAnyHandle> triangulatedBodyList = new List<IFCAnyHandle>();
 
@@ -2679,6 +2742,8 @@ namespace Revit.IFC.Export.Exporter
          // If the geomObject is GeometryELement or GeometryInstance, we need to collect their primitive Solid and Mesh first
          IList<GeometryObject> geomObjectPrimitives = GetGeometriesFromGeometryElement(
             exporterIFC, document, geomObject, true, out bool allNotToBeExported);
+         if ((geomObjectPrimitives?.Count ?? 0) == 0)
+            return null;
 
          // At this point the collection will only contains Solids and/or Meshes.
          // Loop through each of them.
@@ -2718,7 +2783,7 @@ namespace Revit.IFC.Export.Exporter
             triangulatedBodyList.Add(triangulatedBody);
 
             IFCAnyHandle ifcColourRgbList = GetBestColourAndOpacity(file, element,
-               geom, out double opacity, out ElementId matId);
+               geom, out double opacity, out ElementId matId, preferredMaterialId);
 
             // Currently each face will refer to just a single color in ColourRgbList
             colourIndex.AddRange(Enumerable.Repeat(1, coordIdx.Count));
@@ -2753,25 +2818,41 @@ namespace Revit.IFC.Export.Exporter
       /// <param name="geomObject">geometry objects</param>
       /// <returns>returns a handle</returns>
       public static IList<IFCAnyHandle> ExportBodyAsTessellatedFaceSet(ExporterIFC exporterIFC, Element element, BodyExporterOptions options,
-         GeometryObject geomObject, Transform lcs = null)
+         GeometryObject geomObject, Transform lcs = null, ElementId overrideMaterialId = null)
       {
          IList<IFCAnyHandle> tessellatedBodyList = null;
 
          if (!ExporterCacheManager.ExportOptionsCache.ExportAsOlderThanIFC4 && !ExporterCacheManager.ExportOptionsCache.UseOnlyTriangulation)
          {
-            tessellatedBodyList = ExportBodyAsPolygonalFaceSet(exporterIFC, element, options, geomObject, lcs);
+            tessellatedBodyList = ExportBodyAsPolygonalFaceSet(exporterIFC, element, options, geomObject, lcs, overrideMaterialId);
          }
          else
          {
-            tessellatedBodyList = ExportBodyAsTriangulatedFaceSet(exporterIFC, element, options, geomObject, lcs);
+            tessellatedBodyList = ExportBodyAsTriangulatedFaceSet(exporterIFC, element, options, geomObject, lcs, overrideMaterialId);
          }
 
          return tessellatedBodyList;
       }
 
       private static (Color, double, ElementId) GetBestColourAndOpacity(Element element,
-         GeometryObject geometryObject)
+         GeometryObject geometryObject, ElementId overrideMaterialId = null)
       {
+         if (element == null || geometryObject == null)
+            return (null, 1.0, ElementId.InvalidElementId);
+
+         // If an override material is provided, prefer it; GetSafeColor substitutes grey for an
+         // invalid material color.
+         if (overrideMaterialId != null && overrideMaterialId != ElementId.InvalidElementId)
+         {
+            Material overrideMatElem = element.Document.GetElement(overrideMaterialId) as Material;
+            if (overrideMatElem != null)
+            {
+               Color overrideColor = CategoryUtil.GetSafeColor(overrideMatElem.Color);
+               double overrideOpacity = (double)(100 - overrideMatElem.Transparency) / 100;
+               return (overrideColor, overrideOpacity, overrideMaterialId);
+            }
+         }
+
          ElementId bestMaterialId = GetBestMaterialIdFromGeometryOrParameter(geometryObject, element);
 
          Color exportColor = null;
@@ -2781,7 +2862,9 @@ namespace Revit.IFC.Export.Exporter
          {
             // If the material for the element is null, don't guess a color; null is OK.
             matElem = CategoryUtil.GetSafeCategory(element)?.Material;
-            exportColor = matElem?.Color;
+            exportColor = CategoryUtil.GetSafeColor(matElem?.Color);
+            if (matElem != null && (bestMaterialId == null || bestMaterialId == ElementId.InvalidElementId))
+               bestMaterialId = matElem.Id;
          }
          else
          {
@@ -2795,12 +2878,11 @@ namespace Revit.IFC.Export.Exporter
          return (exportColor, opacity, bestMaterialId);
       }
 
-      private static IFCAnyHandle GetBestColourAndOpacity(IFCFile file, Element element, 
-         GeometryObject geometryObject, out double opacity, out ElementId bestMaterialId)
+      private static IFCAnyHandle GetBestColourAndOpacity(IFCFile file, Element element,
+         GeometryObject geometryObject, out double opacity, out ElementId bestMaterialId, ElementId overrideMaterialId = null)
       {
          Color exportColor;
-         (exportColor, opacity, bestMaterialId) = GetBestColourAndOpacity(element, geometryObject);
-
+         (exportColor, opacity, bestMaterialId) = GetBestColourAndOpacity(element, geometryObject, overrideMaterialId);
          return (exportColor == null) ? null : ColourRgbListFromColor(file, exportColor);
       }
 
@@ -2930,7 +3012,7 @@ namespace Revit.IFC.Export.Exporter
             return false;
 
          Solid solid = geomObject as Solid;
-         if (ExportPlanarBodyIfPossible(exporterIFC, solid, currentFaceHashSetList, lcs))
+         if (ExportPlanarBodyIfPossible(exporterIFC, solid, currentFaceHashSetList, lcs, !(element is SpatialElement)))
             return true;
 
          SolidOrShellTessellationControls tessellationControlsOriginal = options.TessellationControls;
@@ -3012,69 +3094,54 @@ namespace Revit.IFC.Export.Exporter
          HashSet<IFCAnyHandle> currentFaceSet = new HashSet<IFCAnyHandle>();
          bool canExportAsClosedShell = true;
 
-         if (ExporterCacheManager.ExportOptionsCache.ExportAs4ReferenceView || ExporterCacheManager.ExportOptionsCache.ExportAs4General)
-         {
-            List<List<double>> coordList = new List<List<double>>();
+         double vertexTolerance = ExporterCacheManager.LengthPrecision;
+         IFCXYZFuzzyComparer ifcXYZFuzzyComparer = new IFCXYZFuzzyComparer(vertexTolerance);
 
-            // create list of vertices first.
-            for (int ii = 0; ii < numberOfVertices; ii++)
+         SortedDictionary<XYZ, IFCAnyHandle> createdVertices = new SortedDictionary<XYZ, IFCAnyHandle>(ifcXYZFuzzyComparer);
+
+         // create list of vertices first.
+         // Note that because we combine duplicate points, it is possible that a facet will have duplicate points.
+         // We will need to remove those later.
+         for (int ii = 0; ii < numberOfVertices; ii++)
+         {
+            IFCAnyHandle vertexHandle;
+            XYZ vertex = component.GetVertex(ii);
+            if (!createdVertices.TryGetValue(vertex, out vertexHandle))
             {
-               XYZ vertex = component.GetVertex(ii);
                XYZ vertexScaled = TransformAndScalePoint(exporterIFC, vertex, lcs);
-               coordList.Add(new List<double>(3) { vertexScaled.X, vertexScaled.Y, vertexScaled.Z });
+               vertexHandle = ExporterUtil.CreateCartesianPoint(file, vertexScaled);
+               createdVertices[vertex] = vertexHandle;
             }
+            vertexHandles.Add(vertexHandle);
          }
-         else
+
+         if (!ExportPlanarFacetsIfPossible(file, component, vertexHandles, currentFaceSet, out canExportAsClosedShell))
          {
-            double vertexTolerance = ExporterCacheManager.LengthPrecision;
-            IFCXYZFuzzyComparer ifcXYZFuzzyComparer = new IFCXYZFuzzyComparer(vertexTolerance);
-
-            SortedDictionary<XYZ, IFCAnyHandle> createdVertices = new SortedDictionary<XYZ, IFCAnyHandle>(ifcXYZFuzzyComparer);
-
-            // create list of vertices first.
-            // Note that because we combine duplicate points, it is possible that a facet will have duplicate points.
-            // We will need to remove those later.
-            for (int ii = 0; ii < numberOfVertices; ii++)
+            HashSet<IList<IList<int>>> faceSetIndices = new();
+            // Export all of the triangles instead.
+            for (int ii = 0; ii < numberOfTriangles; ii++)
             {
-               IFCAnyHandle vertexHandle;
-               XYZ vertex = component.GetVertex(ii);
-               if (!createdVertices.TryGetValue(vertex, out vertexHandle))
-               {
-                  XYZ vertexScaled = TransformAndScalePoint(exporterIFC, vertex, lcs);
-                  vertexHandle = ExporterUtil.CreateCartesianPoint(file, vertexScaled);
-                  createdVertices[vertex] = vertexHandle;
-               }
-               vertexHandles.Add(vertexHandle);
+               TriangleInShellComponent triangle = component.GetTriangle(ii);
+
+               IFCAnyHandle vertex0 = vertexHandles[triangle.VertexIndex0];
+               IFCAnyHandle vertex1 = vertexHandles[triangle.VertexIndex1];
+               IFCAnyHandle vertex2 = vertexHandles[triangle.VertexIndex2];
+
+               List<IFCAnyHandle> vertices = new(3) { vertex0, vertex1, vertex2 };
+
+               IFCAnyHandle face = CreateFaceFromVertexList(file, vertices);
+               currentFaceSet.AddIfNotNull(face);
+
+               List<IList<int>> planarFaceIndices = new();
+               List<int> edgeLoopIndices = new(3) { vertex0.Id, vertex1.Id, vertex2.Id };
+
+               planarFaceIndices.Add(edgeLoopIndices);
+               faceSetIndices.Add(planarFaceIndices);
             }
 
-            if (!ExportPlanarFacetsIfPossible(file, component, vertexHandles, currentFaceSet, out canExportAsClosedShell))
-            {
-               HashSet<IList<IList<int>>> faceSetIndices = new();
-               // Export all of the triangles instead.
-               for (int ii = 0; ii < numberOfTriangles; ii++)
-               {
-                  TriangleInShellComponent triangle = component.GetTriangle(ii);
-
-                  IFCAnyHandle vertex0 = vertexHandles[triangle.VertexIndex0];
-                  IFCAnyHandle vertex1 = vertexHandles[triangle.VertexIndex1];
-                  IFCAnyHandle vertex2 = vertexHandles[triangle.VertexIndex2];
-
-                  List<IFCAnyHandle> vertices = new(3) { vertex0, vertex1, vertex2 };
-
-                  IFCAnyHandle face = CreateFaceFromVertexList(file, vertices);
-                  currentFaceSet.AddIfNotNull(face);
-
-                  List<IList<int>> planarFaceIndices = new();
-                  List<int> edgeLoopIndices = new(3) { vertex0.Id, vertex1.Id, vertex2.Id };
-
-                  planarFaceIndices.Add(edgeLoopIndices);
-                  faceSetIndices.Add(planarFaceIndices);
-               }
-
-               // Typically Solids in Revit are fully enclosed volumes,
-               // but a shell or partially bounded volume can also be encountered
-               canExportAsClosedShell = CanCreateClosedShell(faceSetIndices);
-            }
+            // Typically Solids in Revit are fully enclosed volumes,
+            // but a shell or partially bounded volume can also be encountered
+            canExportAsClosedShell = CanCreateClosedShell(faceSetIndices);
          }
 
          currentFaceHashSetList.Add(new FaceSetInfo(currentFaceSet, canExportAsClosedShell));
@@ -3196,7 +3263,7 @@ namespace Revit.IFC.Export.Exporter
             // However, FacetedBReps do hold more information (and aren't only triangles).
             if (!alreadyExported && canExportAsTessellatedFaceSet)
             {
-               IList<IFCAnyHandle> triangulatedBodyItems = ExportBodyAsTessellatedFaceSet(exporterIFC, element, options, geomObject, trfToUse);
+               IList<IFCAnyHandle> triangulatedBodyItems = ExportBodyAsTessellatedFaceSet(exporterIFC, element, options, geomObject, trfToUse, materialId);
                if ((triangulatedBodyItems?.Count ?? 0) > 0)
                {
                   GraphicsStyle style = document.GetElement(geomObject.GraphicsStyleId) as GraphicsStyle;
@@ -3328,16 +3395,28 @@ namespace Revit.IFC.Export.Exporter
             }
 
             // Export all spatial elements using IfcFacetedBRep, if possible.
+            // For spatial elements, we prefer BRep export when possible.
+            // Non-closed face sets will be skipped during BRep export but tracked,
+            // allowing fallback to surface model if needed. This preserves actual
+            // geometry (e.g., sloped floors) instead of falling back to extrusion.
+            //
+            // NOTE: Strictly speaking, for reference view MVDs, spaces should be exported
+            // as extrusions or not at all. Exporting as BRep/SurfaceModel may not be
+            // certified for all MVDs. However, falling back to extrusion loses sloped
+            // floor geometry entirely, so we accept this trade-off to preserve accuracy.
             if (elementIsSpatial)
                exportAsBReps = true;
-
-            IList<IFCAnyHandle> repMapItems = new List<IFCAnyHandle>();
 
             if (exportAsBReps)
             {
                int brepIndex = -1;
                ElementId currMatId = ElementId.InvalidElementId;
                GraphicsStyle currStyle = null;
+               
+               // For spatial elements, track if we have any non-closed face sets
+               // so we can fall back to surface model if BRep fails.
+               bool spatialHasNonClosedFaceSets = false;
+               
                for (int ii = 0; ii < size; ii++)
                {
                   if (startIndexForObject[brepIndex + 1] == ii)
@@ -3347,9 +3426,15 @@ namespace Revit.IFC.Export.Exporter
                      currStyle = document.GetElement(splitGeometryList[brepIndex].GraphicsStyleId) as GraphicsStyle;
                   }
 
-                  // If the face set is not closed for the spatial element, do not export it.
+                  // For spatial elements: skip non-closed face sets but track for fallback.
+                  // Non-room-bounding elements inside the room volume can cause face sets to not be
+                  // properly closed, which would otherwise cause the export to fail and fall back to
+                  // extrusion, losing sloped floor geometry.
                   if (elementIsSpatial && !currentFaceHashSetList[ii].IsClosed)
+                  {
+                     spatialHasNonClosedFaceSets = true;
                      continue;
+                  }
 
                   HashSet<IFCAnyHandle> currentFaceHashSet = currentFaceHashSetList[ii].FaceSetHandles;
                   IFCAnyHandle faceOuter = IFCInstanceExporter.CreateClosedShell(file, currentFaceHashSet);
@@ -3359,6 +3444,54 @@ namespace Revit.IFC.Export.Exporter
                   if (bodyItems.AddIfNotNull(brepHnd))
                   {
                      bodyData.AddRepresentationItemInfo(document, currStyle, currMatId, brepHnd);
+                  }
+               }
+
+               // For spatial elements: if BRep export produced no items but we have non-closed face sets,
+               // fall back to surface model representation to preserve the geometry (especially sloped floors).
+               // This is better than the eventual fallback to extrusion which loses the actual geometry shape.
+               //
+               // NOTE: This fallback only triggers when bodyItems.Count == 0 (all BRep items failed).
+               // If a room has mixed closed/non-closed face sets where some succeed as BRep, the non-closed
+               // face sets are still silently dropped, producing incomplete geometry. Full mixed-case
+               // handling is a known limitation.
+               if (elementIsSpatial && bodyItems.Count == 0 && spatialHasNonClosedFaceSets && size > 0)
+               {
+                  IDictionary<ElementId, HashSet<IFCAnyHandle>> faceSets = new Dictionary<ElementId, HashSet<IFCAnyHandle>>();
+                  int matToUse = -1;
+                  for (int ii = 0; ii < size; ii++)
+                  {
+                     // Safe to reuse face handles here: in the BRep loop above, non-closed face sets were
+                     // skipped via 'continue', so CreateClosedShell was never called for them. For closed
+                     // face sets, CreateClosedShell would have returned a valid handle (not null), causing
+                     // bodyItems.Count > 0, which means we wouldn't reach this fallback path.
+                     // Therefore, no IFC entity currently owns these handles.
+                     HashSet<IFCAnyHandle> currentFaceHashSet = currentFaceHashSetList[ii].FaceSetHandles;
+                     if (startIndexForObject[matToUse + 1] == ii)
+                        matToUse++;
+
+                     IFCAnyHandle faceSetHnd = IFCInstanceExporter.CreateConnectedFaceSet(file, currentFaceHashSet);
+                     if (faceSets.TryGetValue(materialIds[matToUse], out HashSet<IFCAnyHandle> surfaceSet))
+                     {
+                        surfaceSet.Add(faceSetHnd);
+                     }
+                     else
+                     {
+                        surfaceSet = new HashSet<IFCAnyHandle>() { faceSetHnd };
+                        faceSets[materialIds[matToUse]] = surfaceSet;
+                     }
+                  }
+
+                  if (faceSets.Count > 0)
+                  {
+                     foreach (KeyValuePair<ElementId, HashSet<IFCAnyHandle>> faceSet in faceSets)
+                     {
+                        IFCAnyHandle surfaceModel = IFCInstanceExporter.CreateFaceBasedSurfaceModel(file, faceSet.Value);
+                        CreateSurfaceStyleForRepItem(exporterIFC, document, options.CreatingVoid, surfaceModel, faceSet.Key);
+                        bodyItems.Add(surfaceModel);
+                     }
+                     // Mark that we're using surface model instead of BRep
+                     exportAsBReps = false;
                   }
                }
             }
@@ -4068,7 +4201,7 @@ namespace Revit.IFC.Export.Exporter
 
                BodyData brepBodyData = ExportBodyAsBRep(exporterIFC, geometryList, exportAsBRep, bodyItems, element, categoryId, overrideMaterialId,
                   contextOfItems, eps, options, bodyData, instanceGeometry:instanceGeometry);
-               if (brepBodyData == null)
+               if (brepBodyData?.RepresentationHnd == null)
                   tr.RollBack();
                else
                {
