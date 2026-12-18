@@ -1166,7 +1166,6 @@ namespace Revit.IFC.Export.Exporter
                }
             }
 
-            // Adjust the Origin is in the Family Instance Trf in the Z direction only.
             // For BReps and Tessellations, retrieve an adjustment using the FamilySymbol origin.
             double newOffset = trf.Origin.Z;
             if (!string.IsNullOrEmpty(shapeType) && (shapeType.Contains("Brep") || shapeType.Equals("Tessellation")))

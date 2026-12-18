@@ -13,8 +13,8 @@ using System.Reflection;
 [assembly: AssemblyTrademark("")]
 [assembly: AssemblyCulture("")]
 
-[assembly: AssemblyVersion("25.4.40.0")]
-[assembly: AssemblyFileVersion("25.4.40.0")]
+[assembly: AssemblyVersion("25.5.20.13")]
+[assembly: AssemblyFileVersion("25.5.20.13")]
 
 
 // Version information can now be found in Source\Foundation\RevitENU\Version.cs

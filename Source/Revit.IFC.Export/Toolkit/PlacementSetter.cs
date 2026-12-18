@@ -101,6 +101,21 @@ namespace Revit.IFC.Export.Toolkit
       }
 
       /// <summary>
+      /// Creates a placement setter that only pushes a transform without creating an IFC local placement.
+      /// </summary>
+      /// <param name="exporterIFC">The IFC exporter object.</param>
+      /// <param name="transform">The transform to push to the exporter's transform stack.</param>
+      /// <returns>A new placement setter instance that will pop the transform when disposed.</returns>
+      /// <remarks>
+      /// This method is useful when you need to temporarily modify the coordinate system
+      /// without generating an IFC local placement handle.
+      /// </remarks>
+      public static PlacementSetter Create(ExporterIFC exporterIFC, Transform transform)
+      {
+         return new PlacementSetter(exporterIFC, transform);
+      }
+
+      /// <summary>
       ///    Creates a new placement setter instance for the given element with the ability to specific overridden transformations
       ///    and level id.
       /// </summary>
@@ -134,6 +149,26 @@ namespace Revit.IFC.Export.Toolkit
          }
 
          return new PlacementSetter(exporterIFC, elem, instanceOffsetTrf, orientationTrf, overrideLevelId);
+      }
+
+      /// <summary>
+      /// Constructs a simple placement setter that only pushes a transform without taking into account the level transform.
+      /// </summary>
+      /// <param name="exporterIFC">The IFC exporter object.</param>
+      /// <param name="transform">The transform to push to the exporter's transform stack.</param>
+      /// <remarks>
+      /// This constructor creates a minimal PlacementSetter that only manages a transform.
+      /// It does not create or manage any IFC entities.
+      /// The transform will be popped from the stack when the PlacementSetter is disposed.
+      /// </remarks>
+      public PlacementSetter(ExporterIFC exporterIFC, Transform transform)
+      {
+         LocalPlacement = null;
+         Offset = 0.0;
+         LevelId = ElementId.InvalidElementId;
+         LevelInfo = null;
+         ExporterIFC = exporterIFC;
+         ExporterIFC.PushTransform(transform);
       }
 
       /// <summary>

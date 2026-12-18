@@ -257,7 +257,7 @@ namespace Revit.IFC.Export.Exporter
                else
                {
                   roofHnd = ExportRoofOrFloorAsContainer(exporterIFC, roof,
-                      geometryElement, productWrapper);
+                      geometryElement, productWrapper, roofExportType);
                   if (IFCAnyHandleUtil.IsNullOrHasNoValue(roofHnd))
                   {
                      roofHnd = ExportRoof(exporterIFC, roof, ref geometryElement, productWrapper);
@@ -281,11 +281,12 @@ namespace Revit.IFC.Export.Exporter
       /// <param name="element">The roof or floor element.</param>
       /// <param name="geometry">The geometry of the element.</param>
       /// <param name="productWrapper">The product wrapper.</param>
+      /// <param name="roofExportType">The export intent for the element.</param>
       /// <returns>The roof handle.</returns>
       /// <remarks>For floors, if there is only one component, return null, as we do not want to 
       /// create a container.</remarks>
       public static IFCAnyHandle ExportRoofOrFloorAsContainer(ExporterIFC exporterIFC, 
-         Element element, GeometryElement geometry, ProductWrapper productWrapper)
+         Element element, GeometryElement geometry, ProductWrapper productWrapper, IFCExportInfoPair roofExportType)
       {
          IFCFile file = exporterIFC.GetFile();
 
@@ -295,7 +296,6 @@ namespace Revit.IFC.Export.Exporter
          if (!elementIsRoof && !elementIsFloor)
             return null;
 
-         IFCExportInfoPair roofExportType = ExporterUtil.GetProductExportType(exporterIFC, element, out _);
          if (roofExportType.IsUnKnown)
          {
             IFCEntityType elementClassTypeEnum = 
