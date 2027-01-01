@@ -390,7 +390,7 @@ namespace Revit.IFC.Export.Utility
       {
          IFCExportInfoPair exportInfoPair = new IFCExportInfoPair();
 
-         string cleanIFCClassName = originalIFCClassName.Trim().ToUpper();
+         string cleanIFCClassName = originalIFCClassName.Trim().ToUpperInvariant();
          if (cleanIFCClassName.StartsWith("IFC"))
          {
             // Here we try to catch any possible types that are missing above by checking both the class name or the type name
